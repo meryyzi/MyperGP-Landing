@@ -619,3 +619,11 @@ html:not(.js) .scribble path { stroke-dashoffset: 0; }
   .scribble path { stroke-dashoffset: 0 !important; }
   .tilt { transform: none !important; }
 }
+
+/* Formulario: casilla de privacidad y botón mientras se envía */
+.form .form__check { display: flex; align-items: flex-start; gap: 10px; font-weight: 400; line-height: 1.45; cursor: pointer; }
+.form .form__check input { width: 18px; height: 18px; margin-top: 1px; flex: none; accent-color: var(--primary); }
+.form .form__check a { color: var(--primary); text-decoration: underline; }
+.form .form__check.bad span { color: var(--danger); }
+.form button[disabled] { opacity: .7; cursor: progress; }
+@media (max-width: 600px) { .nav__try { display: none; } }

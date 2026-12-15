@@ -1,4 +1,18 @@
 /* Myper GP · Landing — interacciones y animaciones ligeras (sin librerías). */
+
+// ===================== Configuración (QA) =====================
+// Todo lo que cambia entre QA y producción está aquí. Hoy apunta SOLO a QA.
+var MYPER_GP = {
+  // ERP: guarda el contacto en ERP.TBM_LEADS (igual que la landing de SSOMA).
+  ERP_URL: 'https://qas.myper.com.pe/BackendERP/api/',
+  CAMPANA: 'LANDING-GP',   // nombre de campaña en el ERP (confirmar con Alex)
+  PRODUCTO: 'GP',
+  // Supabase: copia del contacto en one.tbm_leads_one. Llave PÚBLICA (nunca poner una sb_secret_ aquí).
+  SUPABASE_URL: 'https://xufphzcpbtyahsiofwfn.supabase.co',
+  SUPABASE_KEY: 'sb_publishable_rlNU_fUu31LyK7A0WyWXyQ_wTFxzDxn',
+  // Botones «Pruébalo gratis»: Try Me de GP en QA.
+  TRY_ME_URL: 'https://myper.qas.myper.com.pe/gp-prueba-gratis/'
+};
 (function () {
   'use strict';
 
@@ -447,23 +461,110 @@
   }
   $$('[data-qr]').forEach(function (el) { el.innerHTML = qrSvg(el.getAttribute('data-qr')); });
 
+  // ---------- Botones «Pruébalo gratis» → Try Me GP ----------
+  $$('[data-tryme]').forEach(function (a) { a.href = MYPER_GP.TRY_ME_URL; });
+
   // ---------- Formulario de demo ----------
-  // Por ahora solo muestra el agradecimiento. Para recibir las solicitudes,
-  // conectar aquí el envío (correo, CRM o formulario del equipo).
+  // 1) Guarda en el ERP (WebRegistro/Guardar), como la landing de SSOMA.
+  // 2) Guarda una copia en Supabase (one.contacto_registrar). Si Supabase falla, la persona no lo nota;
+  //    si el ERP falla, la copia igual se guarda, marcada, para no perder el contacto.
+  function postJson(url, body, headers, ms) {
+    var ctrl = 'AbortController' in window ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, ms) : null;
+    var h = { 'Content-Type': 'application/json' };
+    for (var k in headers) h[k] = headers[k];
+    return fetch(url, { method: 'POST', headers: h, body: JSON.stringify(body), signal: ctrl ? ctrl.signal : undefined })
+      .then(function (r) {
+        if (timer) clearTimeout(timer);
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.text().then(function (t) { try { return JSON.parse(t); } catch (e) { return t; } });
+      }, function (e) { if (timer) clearTimeout(timer); throw e; });
+  }
+  // El ERP puede devolver el id del lead como número o dentro de un objeto.
+  function idDelErp(r) {
+    if (typeof r === 'number' && r > 0 && r % 1 === 0) return r;
+    if (r && typeof r === 'object') {
+      for (var k in r) {
+        var v = r[k];
+        if (/lead|^id$/i.test(k) && typeof v === 'number' && v > 0 && v % 1 === 0) return v;
+        if (v && typeof v === 'object' && /data|result|objeto/i.test(k)) { var n = idDelErp(v); if (n) return n; }
+      }
+    }
+    return null;
+  }
+  function copiarLead(datos) {
+    return postJson(MYPER_GP.SUPABASE_URL + '/rest/v1/rpc/contacto_registrar', { p: datos }, {
+      apikey: MYPER_GP.SUPABASE_KEY,
+      Authorization: 'Bearer ' + MYPER_GP.SUPABASE_KEY,
+      'Content-Profile': 'one'
+    }, 15000).then(function (r) { return !!(r && r.ok); }, function (e) {
+      if (window.console) console.warn('No se pudo guardar la copia del contacto en Supabase:', e);
+      return false;
+    });
+  }
+
   var form = $('#form-demo');
+  var sending = false;
   form.addEventListener('submit', function (e) {
     e.preventDefault();
+    if (sending) return;
     var ok = true;
-    ['nombre', 'empresa', 'correo'].forEach(function (name) {
+    ['nombre', 'empresa', 'correo', 'telefono'].forEach(function (name) {
       var f = form.elements[name];
       var bad = !f.value.trim() || (f.type === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.value.trim()));
       f.classList.remove('bad');
       if (bad) { void f.offsetWidth; f.classList.add('bad'); ok = false; }
     });
-    $('.form__err', form).hidden = ok;
+    var priv = form.elements.privacidad;
+    priv.parentNode.classList.toggle('bad', !priv.checked);
+    if (!priv.checked) ok = false;
+    var err = $('.form__err', form);
+    err.textContent = 'Completa tu nombre, empresa, un correo válido y tu teléfono, y acepta la política de privacidad.';
+    err.hidden = ok;
     if (!ok) return;
-    $('.form__fields', form).hidden = true;
-    $('.form__ok', form).hidden = false;
+
+    var v = function (n) { return form.elements[n].value.trim(); };
+    var prov = parseInt(form.elements.proveedores.value, 10) || null;
+    var provTxt = form.elements.proveedores.options[form.elements.proveedores.selectedIndex].text;
+    var erp = {
+      coD_USUAR_REGIS: 'MYPER',
+      noM_LEADS: v('nombre'),
+      noM_EMPRE: v('empresa'),
+      noM_CARGO: '',
+      nuM_TELEF: v('telefono'),
+      noM_DIREC_EMAIL: v('correo'),
+      nuM_TRABA: null,
+      // El ERP no tiene campo de proveedores: va en el mensaje para que no se pierda.
+      deS_MENSA: 'N.º de proveedores: ' + provTxt,
+      noM_CAMPA: MYPER_GP.CAMPANA,
+      noM_PRODU: MYPER_GP.PRODUCTO
+    };
+    var copia = function (erpOk, erpId) {
+      return copiarLead({
+        nombre: erp.noM_LEADS, empresa: erp.noM_EMPRE, cargo: '', correo: erp.noM_DIREC_EMAIL,
+        telefono: erp.nuM_TELEF, proveedores: prov, mensaje: '',
+        campana: MYPER_GP.CAMPANA, producto: MYPER_GP.PRODUCTO, erp_ok: erpOk, erp_id: erpId
+      });
+    };
+
+    var btn = $('button[type="submit"]', form);
+    sending = true;
+    btn.disabled = true;
+    postJson(MYPER_GP.ERP_URL + 'WebRegistro/Guardar', erp, {}, 100000)
+      .then(function (r) {
+        return copia(true, idDelErp(r)).then(function () {
+          $('.form__fields', form).hidden = true;
+          $('.form__ok', form).hidden = false;
+          form.reset();
+        });
+      }, function (e) {
+        if (window.console) console.error('Error al enviar el formulario:', e);
+        return copia(false, null).then(function () {
+          err.textContent = 'Ocurrió un error. Revisa tu conexión e inténtalo nuevamente en unos minutos.';
+          err.hidden = false;
+        });
+      })
+      .then(function () { sending = false; btn.disabled = false; });
   });
 
   var yearEl = $('#year');
